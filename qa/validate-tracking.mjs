@@ -81,12 +81,27 @@ async function main() {
       page.locator(`.plan-cta[data-plan="${PLAN}"]`).click(),
     ]);
     await page.waitForLoadState('networkidle');
-    // el select_item quedó en el dataLayer de la página anterior; se valida
-    // el begin_checkout de la página de registro (mismo journey)
 
-    // ---------- REGISTRO: begin_checkout ----------
+    // ---------- REGISTRO: select_item diferido + begin_checkout ----------
+    // select_item ya no se envía en precios.html (competía con la navegación
+    // y GA4 lo perdía: Bug #8). Se guarda al hacer clic y registro.html lo
+    // entrega al cargar, ANTES de begin_checkout. Este bloque existe porque
+    // durante meses el QA no validaba select_item en absoluto: la regresión
+    // del Bug #8 pasó con el CI en verde.
     dl = await getDataLayer(page);
+    const si = findEvent(dl, 'select_item');
     const bc = findEvent(dl, 'begin_checkout');
+    check('select_item existe (entregado en la página de destino)', si,
+      'no llegó el evento diferido a registro.html');
+    check('select_item · item válido con su lista',
+      si && si.ecommerce && validItem(si.ecommerce.items && si.ecommerce.items[0], PLAN) &&
+      si.ecommerce.item_list_id === 'planes', JSON.stringify(si && si.ecommerce));
+    check('select_item va antes que begin_checkout',
+      si && bc && dl.indexOf(si) < dl.indexOf(bc),
+      `índices select_item=${dl.indexOf(si)} begin_checkout=${dl.indexOf(bc)}`);
+    const pending = await page.evaluate(() => sessionStorage.getItem('tf_deferred_events'));
+    check('cola de eventos diferidos vacía tras entregarse (recargar no duplica)',
+      pending === null, `pendiente: ${pending}`);
     check('begin_checkout existe', bc);
     check('begin_checkout · value = precio del plan',
       bc && bc.ecommerce && bc.ecommerce.value === PRICE[PLAN], JSON.stringify(bc && bc.ecommerce));

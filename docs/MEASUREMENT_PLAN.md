@@ -1,6 +1,6 @@
 # Measurement Plan — TechFlow (Simulated SaaS)
 
-**Version:** 1.3 · **Owner:** Damond Rivera · **Last updated:** 2026-08
+**Version:** 1.4 · **Owner:** Damond Rivera · **Last updated:** 2026-11
 **Property:** GA4 `G-HV1S1BRJ8S` · **Container:** GTM `GTM-NHRCHKWS`
 **Environment:** GitHub Pages (static) · Consent Mode v2 enabled
 
@@ -104,11 +104,14 @@ These must be registered in GA4 (Admin → Custom definitions) to be reportable:
 - **Validation:** the event dictionary above is a contract. Any `eventName`
   observed in GA4 that is not listed here is an implementation defect, not a
   new event — see Proyecto-3, Bug #6.
-- **Events that navigate:** any event fired on a click that also leaves the
-  page must gate the navigation on the dataLayer `eventCallback` (with
-  `eventTimeout` and a page-level fallback), never on a fixed `setTimeout`.
-  A fixed delay does not wait for the hit, it waits for a guessed number —
-  see Proyecto-3, Bug #7.
+- **Events that navigate:** an event fired on a click that also leaves the
+  page must not race the navigation. It is **deferred**: stored at click time
+  and pushed on the destination page, in the same batch as that page's own
+  events. Neither a fixed `setTimeout` (Bug #7) nor the dataLayer
+  `eventCallback` makes the race safe — `eventCallback` fires once GTM has
+  *scheduled* the tags (~14 ms measured), not once the hit has reached GA4 —
+  and `transport_type: beacon` on the Google tag did not help either; it was
+  forwarded as a junk event parameter. See Proyecto-3, Bug #8.
 
 ## 5. Consent
 
@@ -148,6 +151,7 @@ in the historical data.
 
 | Version | Date | Change |
 |---|---|---|
+| 1.4 | 2026-11 | **Supersedes the 1.3 rule.** The `eventCallback` fix made `select_item` worse (0 of 116 delivered) and was replaced by deferred events (§4). The QA now validates `select_item`, which it had never checked (Proyecto-3, Bug #8). |
 | 1.3 | 2026-08 | Added the navigation/`eventCallback` rule (§4) after `select_item` was found under-reporting ~79% of its events (Proyecto-3, Bug #7), detected by the funnel added to the weekly report. |
 | 1.2 | 2026-07 | Added dictionary validation rule (§4) after a phantom event reached production undetected (Proyecto-3, Bug #6). Synthetic traffic now enters tagged with `utm_source=traffic-sim` (§7). |
 | 1.1 | 2026-07 | Corrected legacy scroll event name to `scroll_50` (matches the container). Expanded the site pages so scroll depth reflects real engagement. Added the synthetic traffic simulator as data source (§7). |

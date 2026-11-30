@@ -1,0 +1,5 @@
+fecha,experimento,accion,hits_recibidos_por_ga4,select_item
+2026-11-29,1 · clic real con el arreglo del Bug #7 (eventCallback),clic en Elegir plan (Pro) y navegacion a registro.html,page_view; view_item_list; page_view; begin_checkout; scroll_50 (todos 204),ausente
+2026-11-29,2 · push manual sin navegacion,TFTracking.selectPlan('pro') en precios.html sin abandonar la pagina,select_item 204 con item plan_pro,entregado
+2026-11-29,3 · medicion del eventCallback,performance.now() entre el push y la invocacion del callback,no aplica,callback invocado a los 14 ms
+2026-11-29,4 · clic real tras publicar transport_type=beacon (GTM v8),clic en Elegir plan (Pro) y navegacion a registro.html,page_view; begin_checkout; scroll_50 (todos con ep.transport_type=beacon),ausente

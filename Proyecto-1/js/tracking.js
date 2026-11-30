@@ -48,6 +48,44 @@
     return m ? decodeURIComponent(m[1]) : null;
   }
 
+  // ---- Eventos diferidos (ver Proyecto-3, Bug #8) ----
+  // Un evento empujado justo antes de abandonar la página compite con la
+  // descarga del documento, y GA4 lo pierde: ni un retardo fijo (Bug #7),
+  // ni el eventCallback de GTM (se dispara a los ~14 ms), ni
+  // transport_type=beacon lo resolvieron. En cambio, un evento empujado en
+  // una página que permanece abierta llega siempre.
+  //
+  // Así que el evento no compite: se guarda al hacer clic y se envía al
+  // cargar la página siguiente, en el mismo lote que el resto de eventos
+  // de esa página. El dato se captura en el clic; solo cambia cuándo se
+  // entrega. GA4 lo atribuye a la página de destino, con la de origen
+  // disponible en page_referrer.
+  var DEFERRED_KEY = 'tf_deferred_events';
+
+  /** Guarda un evento ecommerce para la próxima página. false si no se pudo. */
+  function deferEcommerce(eventName, ecommerce) {
+    try {
+      var queue = JSON.parse(sessionStorage.getItem(DEFERRED_KEY) || '[]');
+      queue.push({ event: eventName, ecommerce: ecommerce });
+      sessionStorage.setItem(DEFERRED_KEY, JSON.stringify(queue));
+      return true;
+    } catch (e) {
+      return false; // sessionStorage no disponible (modo privado, bloqueado)
+    }
+  }
+
+  /** Envía los eventos pendientes. Se borran ANTES de enviar: recargar no duplica. */
+  function flushDeferred() {
+    var queue;
+    try {
+      queue = JSON.parse(sessionStorage.getItem(DEFERRED_KEY) || '[]');
+      sessionStorage.removeItem(DEFERRED_KEY);
+    } catch (e) {
+      return;
+    }
+    queue.forEach(function (ev) { pushEcommerce(ev.event, ev.ecommerce); });
+  }
+
   // API pública mínima usada por las páginas
   window.TFTracking = {
 
@@ -67,26 +105,26 @@
     },
 
     /**
-     * precios.html: clic en "Elegir plan" (antes de navegar).
+     * precios.html: clic en "Elegir plan".
      *
-     * `onSent` se pasa a GTM como `eventCallback`: GTM lo invoca cuando las
-     * etiquetas del evento ya se dispararon, de modo que la navegación puede
-     * esperar a la confirmación en lugar de a un retardo fijo. `eventTimeout`
-     * garantiza que el callback se ejecute igualmente si alguna etiqueta no
-     * responde. Ver Proyecto-3, Bug #7.
+     * No se envía aquí: la página navega de inmediato y el hit se perdería.
+     * Se difiere a registro.html, que lo envía al cargar antes de
+     * begin_checkout. Si sessionStorage no está disponible, se envía en el
+     * acto como mejor esfuerzo. Ver Proyecto-3, Bug #8.
      */
-    selectPlan: function (planKey, onSent) {
+    selectPlan: function (planKey) {
       var it = planItem(planKey);
-      // Si el plan no existe no hay evento que enviar, pero la navegación no
-      // debe quedarse colgada esperando un callback que nunca llegará.
-      if (!it) { if (onSent) onSent(); return; }
+      if (!it) return;
       it.item_list_id = LIST.item_list_id;
       it.item_list_name = LIST.item_list_name;
-      pushEcommerce('select_item', {
+      var ecommerce = {
         item_list_id: LIST.item_list_id,
         item_list_name: LIST.item_list_name,
         items: [it]
-      }, onSent ? { eventCallback: onSent, eventTimeout: 1200 } : null);
+      };
+      if (!deferEcommerce('select_item', ecommerce)) {
+        pushEcommerce('select_item', ecommerce);
+      }
     },
 
     /** registro.html: al cargar con ?plan= */
@@ -147,4 +185,9 @@
 
     plans: PLANS
   };
+
+  // Cualquier página que cargue esta capa entrega primero lo pendiente de la
+  // anterior. En registro.html eso deja select_item antes de begin_checkout,
+  // que el script de la página empuja justo después.
+  flushDeferred();
 })();

@@ -309,6 +309,14 @@ seguiría fallando en conexiones peores. El retardo no espera al evento: espera
 a un número inventado.
 
 ### Solución
+
+> ⚠️ **Corrección posterior: esta solución resultó contraproducente.** Tres
+> meses después, `select_item` había caído de 7 a **0 de 116**. El diagnóstico
+> de este bug era correcto —una carrera con la navegación—, pero el arreglo
+> empeoró la carrera en lugar de eliminarla. Se conserva aquí como registro de
+> lo que se hizo; la causa del fallo y la solución definitiva están en el
+> [Bug #8](#bug-8--el-arreglo-del-bug-7-empeoró-el-problema).
+
 Se sustituyó el retardo por el **`eventCallback` del dataLayer**: GTM lo invoca
 cuando las etiquetas del evento ya se dispararon, de modo que la navegación
 ocurre por confirmación y no por reloj.
@@ -340,6 +348,7 @@ días se renueve, `select_item` debe situarse entre `view_item_list` y
 —la misma que destapó este bug— dejará de dispararse.
 
 ### Aprendizaje
+*(La primera frase de este apartado resultó falsa — ver Bug #8.)*
 Cualquier evento que compita con una navegación necesita `eventCallback`; un
 `setTimeout` solo cambia la probabilidad de perderlo. Es la versión de medición
 de una condición de carrera clásica: el código "funciona" en las pruebas, falla
@@ -350,6 +359,126 @@ Y, de nuevo, el hallazgo llegó desde el **análisis**, no desde la
 implementación: la relación entre pasos era imposible, y esa imposibilidad
 —no una alerta de la herramienta— fue la señal. Por eso el reporte incorpora
 ahora una comprobación explícita de monotonía del embudo, y no solo gráficos.
+
+---
+
+## Bug #8 — El arreglo del Bug #7 empeoró el problema
+
+### Síntoma
+Tres meses después del arreglo del Bug #7, el reporte semanal mostró que
+`select_item` no había mejorado: **había desaparecido**.
+
+| Paso del journey | Evento | Antes (Bug #7) | Después del arreglo |
+|---|---|---|---|
+| 2. Elegir plan | `select_item` | 7 | **0** |
+| 3. Iniciar registro | `begin_checkout` | 33 | 116 |
+
+Ventana del 26-oct al 22-nov de 2026 · [`evidencia/bug08_funnel_2026-10-26_2026-11-22.csv`](evidencia/bug08_funnel_2026-10-26_2026-11-22.csv)
+
+Durante todo ese tiempo, el QA automatizado del dataLayer estuvo **en verde**.
+
+### Diagnóstico
+Hecho con el navegador sobre el sitio publicado, inspeccionando las peticiones
+reales a GA4. Registro completo en
+[`evidencia/bug08_experimentos_red.csv`](evidencia/bug08_experimentos_red.csv).
+
+**1. La configuración estaba bien.** La etiqueta `Tag - select_item` y el
+activador `CE - select_item` eran correctos, y el contenedor publicado
+(`gtm.js`) contenía el evento igual que los que sí funcionaban.
+
+**2. El evento llega si no hay navegación.** Un `select_item` empujado a mano
+en `precios.html`, sin abandonar la página, llegó a GA4 con respuesta 204 y el
+item correcto. La etiqueta, el evento y la propiedad funcionaban: lo único que
+fallaba era competir con la navegación.
+
+**3. La causa: el `eventCallback` se dispara a los 14 ms.** Medido con
+`performance.now()` entre el push y la invocación del callback. El código
+original navegaba a los 150 ms; el arreglo del Bug #7 hacía navegar *cuando GTM
+confirmaba*, y esa confirmación llega diez veces antes. `eventCallback` no
+significa "el hit llegó a GA4", significa "GTM terminó de programar las
+etiquetas". El arreglo no eliminó la carrera: acortó la ventana de 150 a 14 ms.
+De ahí el paso de 7 a 0.
+
+> **Nota de método.** Durante este diagnóstico concluí dos veces, en falso, que
+> GTM no enviaba nada. El problema era el instrumento: la captura de red no
+> registra peticiones hasta que se activa, y la estaba activando *después* de la
+> acción que quería medir. El instrumento se arma antes de medir, no después.
+
+### Segundo intento, también fallido: `transport_type: beacon`
+`navigator.sendBeacon` existe precisamente para entregar peticiones durante la
+descarga de una página, así que se añadió `transport_type = beacon` como
+parámetro de configuración de la etiqueta de Google, para que se propagara a
+todos los eventos, y se publicó (versión 8 del contenedor).
+
+![Parámetro transport_type en la etiqueta de Google](evidencia/bug08_gtm_transport_type_beacon.png)
+
+![Versión 8 publicada](evidencia/bug08_gtm_version8_publicada.png)
+
+La descripción de esa versión afirmaba que *"sendBeacon garantiza la entrega"*.
+La verificación con un clic real la desmintió: `select_item` siguió sin llegar,
+y además **cada hit pasó a llevar `ep.transport_type=beacon`**, es decir, GA4 lo
+estaba tratando como un parámetro de evento más en lugar de como una
+instrucción de transporte. El cambio se retiró en la versión 9 del contenedor,
+y se verificó que los hits volvían a salir sin ese parámetro.
+
+Ese es el valor de verificar antes de dar algo por resuelto: la versión 8 tenía
+una descripción convincente y una justificación técnica razonable, y no
+funcionaba.
+
+### Solución: no competir con la navegación
+Si un evento empujado en una página que permanece abierta siempre llega, la
+solución no es ganar la carrera, es no correrla. `select_item` pasó a ser un
+**evento diferido**: se guarda al hacer clic y se entrega al cargar
+`registro.html`, en el mismo lote que `begin_checkout` — que llega 116 de 116.
+
+```js
+// precios.html — se captura el dato y se navega en el acto, sin esperas
+TFTracking.selectPlan(plan);   // guarda el evento en sessionStorage
+window.location.href = 'registro.html?plan=' + plan;
+
+// tracking.js — cualquier página entrega primero lo pendiente de la anterior
+function flushDeferred() {
+  var queue = JSON.parse(sessionStorage.getItem('tf_deferred_events') || '[]');
+  sessionStorage.removeItem('tf_deferred_events');   // antes de enviar: recargar no duplica
+  queue.forEach(function (ev) { pushEcommerce(ev.event, ev.ecommerce); });
+}
+```
+
+Consecuencias, asumidas a propósito:
+
+- El dato se captura en el clic; solo cambia **cuándo** se entrega. GA4
+  atribuye el evento a `registro.html`, con `precios.html` en `page_referrer`.
+- La navegación pasa a ser **inmediata**: desaparecen el retardo, el callback,
+  la red de seguridad y la bandera de idempotencia. El arreglo correcto quitó
+  código en lugar de añadirlo.
+- Si `sessionStorage` no está disponible, el evento se envía en el acto como
+  mejor esfuerzo.
+
+### Verificación
+- **Simulación del recorrido** en cinco escenarios: el evento no se envía en
+  precios, llega a registro antes de `begin_checkout`, la cola queda vacía,
+  recargar no lo duplica, y sin `sessionStorage` se envía igualmente.
+- **El QA valida ahora `select_item`**, algo que nunca había hecho: que llegue
+  a `registro.html`, con el item correcto, antes de `begin_checkout`, y que la
+  cola de eventos diferidos quede vacía. Con estas comprobaciones, el CI habría
+  fallado el día en que se introdujo este bug.
+- **En producción**, la confirmación es el próximo reporte semanal:
+  `select_item` debe igualarse a `begin_checkout`. Puede quedar ligeramente por
+  debajo con tráfico humano, porque el botón "Empieza gratis" del menú lleva
+  directamente al registro sin pasar por la elección de plan.
+
+### Aprendizaje
+- **Un arreglo es una hipótesis hasta que se mide en producción.** El del Bug #7
+  se "verificó" simulando el dataLayer, lo que comprobaba el contrato del evento,
+  no su entrega. Este se verificó contra las peticiones reales a GA4.
+- **Un test que no comprueba algo no lo protege.** El QA estuvo en verde
+  durante toda la regresión porque nunca miraba `select_item`.
+- **La mejor forma de resolver una carrera es no correrla.** Tres intentos de
+  ganarle a la navegación fallaron; dejar de competir con ella funcionó y
+  simplificó el código.
+
+Por tercera vez, el defecto lo detectó la capa de reporting, no la
+implementación.
 
 ---
 
@@ -368,13 +497,14 @@ Es la primera herramienta a usar ante cualquier problema de tracking.
 
 ## Conclusión
 
-Los 7 bugs documentados reflejan errores comunes en implementaciones reales de
+Los 8 bugs documentados reflejan errores comunes en implementaciones reales de
 GTM + GA4: desde confusión con herramientas de verificación hasta doble
 instalación de GA4, páginas huérfanas sin etiquetar, un evento fantasma
-generado por una etiqueta mal configurada y un evento perdido por una condición
-de carrera con la navegación. Los cinco primeros se detectaron durante la
-implementación; **los dos últimos los detectó el pipeline de reporting**, semanas
-después y desde los datos, lo que cierra el ciclo entre recolección y análisis.
+generado por una etiqueta mal configurada, un evento perdido por una condición
+de carrera con la navegación y un arreglo que empeoró esa misma carrera. Los
+cinco primeros se detectaron durante la implementación; **los tres últimos los
+detectó el pipeline de reporting**, semanas después y desde los datos, lo que
+cierra el ciclo entre recolección y análisis.
 El patrón de solución siempre sigue este orden:
 
 1. Verificar recolección (GTM Preview Mode)

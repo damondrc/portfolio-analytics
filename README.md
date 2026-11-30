@@ -114,8 +114,9 @@ is what makes the split deliberate rather than convenient.
 **The contract between repos.** Event names defined here are **append-only** —
 legacy names are never renamed or reused, so downstream queries only ever
 require additive changes and historical series stay comparable. That reporting
-is also what surfaced [Bug #6 and Bug #7](Proyecto-3/README.md): two collection
-defects invisible from GA4's own interface, caught from the data rather than
+is also what surfaced [Bugs #6, #7 and #8](Proyecto-3/README.md): three collection
+defects invisible from GA4's own interface — the last one a fix that made the
+problem worse while the CI stayed green — caught from the data rather than
 from the container.
 
 *Collection → Analysis → Activation.*
